@@ -19,7 +19,7 @@ A lightweight Windows tray app that checks your spelling and grammar **inline, i
 2. Put it somewhere permanent, e.g. `%LOCALAPPDATA%\Programs\WritingAssistant\`.
 3. Double-click it. A ✓ icon appears in the system tray.
    - The exe isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
-4. Optional: right-click the tray icon → **Start with Windows**.
+4. It starts automatically with Windows from then on. To turn that off, untick **Start with Windows** in the tray menu, or **Start automatically when Windows starts** in **Settings…**.
 
 ## How to use
 
@@ -42,10 +42,10 @@ A lightweight Windows tray app that checks your spelling and grammar **inline, i
 The AI features use **Claude through [Claude Code](https://claude.com/claude-code)**, so they run on your own Claude plan (Pro, Max, Team or Enterprise). No API key is needed.
 
 1. Install Claude Code.
-2. Tray icon → **AI settings…** → **Sign in** (or **Sign in with company SSO**).
+2. Tray icon → **Settings…** → **Sign in** (or **Sign in with company SSO**).
 3. Pick a model (Opus for best quality, Haiku for speed).
 
-AI fixes are **professional by default**. Untick *Make messages professional when fixing with AI* in AI settings to only fix mistakes and keep your tone.
+AI fixes are **professional by default**. Untick *Make messages professional when fixing with AI* in Settings to only fix mistakes and keep your tone.
 
 ## Use it from Claude (MCP)
 

@@ -242,7 +242,7 @@ static class Claude
         new[] {"sonnet", "Claude Sonnet (faster)"},
         new[] {"haiku", "Claude Haiku (fastest)"}
     };
-    // Professional by default; can be switched off in AI settings to keep the user's own tone.
+    // Professional by default; can be switched off in Settings to keep the user's own tone.
     public static bool Professional
     {
         get { return Settings.Get("Tone", "professional") == "professional"; }
@@ -320,7 +320,7 @@ static class Claude
             if (!p.WaitForExit(timeoutMs))
             {
                 try { p.Kill(); } catch { }
-                throw new Exception("Claude took too long to answer. Try again, or pick a faster model in AI settings.");
+                throw new Exception("Claude took too long to answer. Try again, or pick a faster model in Settings.");
             }
             p.WaitForExit();
             stderr = errT.Result;
@@ -363,7 +363,7 @@ static class Claude
     public static string Rewrite(string text, string instruction, string model)
     {
         string exe = FindExe();
-        if (exe == null) throw new Exception("Claude Code isn't installed. See tray icon → AI settings.");
+        if (exe == null) throw new Exception("Claude Code isn't installed. See tray icon → Settings.");
         string args = "-p --output-format json --model " + Q(model) + " --effort low --tools \"\" --strict-mcp-config" +
                       " --no-session-persistence --disable-slash-commands --system-prompt " + Q(SystemPrompt);
         string input = "Instruction: " + instruction + "\n\n<message>\n" + text + "\n</message>";
@@ -395,7 +395,7 @@ static class Claude
     {
         string m = msg.ToLowerInvariant();
         if (m.Contains("/login") || m.Contains("not logged in") || m.Contains("invalid api key") || m.Contains("authentication") || m.Contains("oauth"))
-            return "Not signed in to Claude. Tray icon → AI settings → Sign in.";
+            return "Not signed in to Claude. Tray icon → Settings → Sign in.";
         if (m.Contains("rate limit") || m.Contains("usage limit")) return "Claude usage limit reached. Try again later or pick another model.";
         return msg == "" ? "Claude Code failed without an error message." : msg;
     }
@@ -473,14 +473,14 @@ static class AppIcon
 class AiSettingsForm : Form
 {
     ComboBox modelBox;
-    CheckBox proBox;
+    CheckBox proBox, startBox;
 
     public AiSettingsForm(Icon icon)
     {
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "AI settings";
+        Text = "Settings";
         Icon = icon;
         Font = new Font("Segoe UI", 9.75f);
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -515,6 +515,12 @@ class AiSettingsForm : Form
             Checked = Claude.Professional, AutoSize = true, Margin = new Padding(3, 12, 3, 3)
         };
         t.Controls.Add(proBox);
+        startBox = new CheckBox
+        {
+            Text = "Start automatically when Windows starts",
+            Checked = Settings.StartWithWindows, AutoSize = true, Margin = new Padding(3, 6, 3, 3)
+        };
+        t.Controls.Add(startBox);
         t.Controls.Add(new Label
         {
             Text = "Text you rewrite with AI is processed by Anthropic under your company's\nClaude Enterprise account and counts toward your usage.",
@@ -527,6 +533,7 @@ class AiSettingsForm : Form
         {
             Settings.Model = Claude.Models[modelBox.SelectedIndex][0];
             Claude.Professional = proBox.Checked;
+            Settings.StartWithWindows = startBox.Checked;
             DialogResult = DialogResult.OK;
         };
         btns.Controls.Add(cancel); btns.Controls.Add(save);
@@ -2075,7 +2082,7 @@ class TrayApp : ApplicationContext
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open editor", null, delegate { form.ShowAndFocus(); });
-        menu.Items.Add("AI settings…", null, delegate { form.PromptForKey(); });
+        menu.Items.Add("Settings…", null, delegate { form.PromptForKey(); });
         var badgeMenu = new ToolStripMenuItem("Inline checking");
         var modeAll = new ToolStripMenuItem("In all apps");
         var modeSlack = new ToolStripMenuItem("Only in Slack");
@@ -2086,9 +2093,14 @@ class TrayApp : ApplicationContext
         badgeMenu.DropDownItems.AddRange(new ToolStripItem[] { modeAll, modeSlack, modeOff });
         badgeMenu.DropDownOpening += delegate { modeAll.Checked = badgeMode == "all"; modeSlack.Checked = badgeMode == "slack"; modeOff.Checked = badgeMode == "off"; };
         menu.Items.Add(badgeMenu);
-        var startup = new ToolStripMenuItem("Start with Windows") { Checked = Settings.StartWithWindows, CheckOnClick = true };
-        startup.CheckedChanged += delegate { Settings.StartWithWindows = startup.Checked; };
+        // Auto-start is on by default (first run); after that the user's choice is kept.
+        // While on, the startup entry is refreshed so it always points at this exe, even if it was moved.
+        if (Settings.Get("AutoStartChosen", null) == null) { Settings.StartWithWindows = true; Settings.Set("AutoStartChosen", "1"); }
+        else if (Settings.StartWithWindows) Settings.StartWithWindows = true;
+        var startup = new ToolStripMenuItem("Start with Windows") { Checked = Settings.StartWithWindows };
+        startup.Click += delegate { Settings.StartWithWindows = !Settings.StartWithWindows; };
         menu.Items.Add(startup);
+        menu.Opening += delegate { startup.Checked = Settings.StartWithWindows; };
         menu.Items.Add("How to use", null, delegate { ShowHelp(); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, delegate { Quit(); });
@@ -2164,8 +2176,10 @@ class TrayApp : ApplicationContext
         int s = badge.Width;
         var r = f.Anchor;
         Point p;
+        int inset = (int)(14 * badge.DpiScale);
         if (f.Kind == 1)
-            p = r.Height >= s * 2 ? new Point(r.Right - s - 8, r.Bottom - s - 8) : new Point(r.Right + 6, r.Top + (r.Height - s) / 2);
+            p = r.Height >= s * 2 ? new Point(r.Right - s - inset, r.Bottom - s - inset)          // tall box: bottom-right corner, inside
+                                  : new Point(r.Right - s - inset, r.Top + (r.Height - s) / 2);   // one-line box: inside the right end
         else
         {
             int offR = Settings.GetInt("BadgeRight", (int)(30 * badge.DpiScale));
