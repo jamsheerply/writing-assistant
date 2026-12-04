@@ -35,7 +35,7 @@ A lightweight Windows tray app that checks your spelling and grammar **inline, i
 
 **Hotkeys:** `Ctrl+Alt+G` opens the check / Auto-fix card, and `Ctrl+Alt+F` rewrites with AI in place.
 
-**Where it's active:** tray icon → **Inline checking**: *In all apps* (default), *Only in Slack*, or *Off* (hotkeys only). Password fields, password managers, terminals and Windows security screens are always skipped.
+**Where it's active:** tray icon → **Inline checking**: *In all apps* (default), just the apps you tick (Slack, Claude desktop, Microsoft Teams, Outlook, Chrome, Edge, WhatsApp, Discord), or *Off* (hotkeys only). Password fields, password managers, terminals and Windows security screens are always skipped.
 
 ## AI setup (optional)
 
@@ -71,7 +71,7 @@ claude mcp add writing-assistant --scope user -- "C:\path\to\WritingAssistant.ex
 
 ## Privacy
 
-- Text you type in watched text boxes is sent to **LanguageTool** for checking. Turn inline checking off (tray menu) for sensitive work, or use *Only in Slack*.
+- Text you type in watched text boxes is sent to **LanguageTool** for checking. Turn inline checking off (tray menu) for sensitive work, or limit it to *selected apps*.
 - AI rewrites send the text to **Anthropic** under your own Claude account.
 - Password fields are never read. Nothing is stored except your settings (registry, `HKCU\Software\SlackSpellCheck`) and personal dictionary (`%APPDATA%\SlackSpellCheck\dictionary.txt`).
 

@@ -1529,7 +1529,6 @@ static class TextFocus
     {
         var info = new FocusInfo { Window = fg };
         if (IsBlocked(proc)) return info;
-        if (!allApps) return proc == "slack" ? PinToWindow(info) : info;
         uint pid;
         uint tid = Native.GetWindowThreadProcessId(fg, out pid);
         var g = new GUITHREADINFO();
@@ -1601,7 +1600,8 @@ class FieldState
 class FieldWatcher
 {
     public const int MaxLen = 6000;
-    public volatile string Mode = "all";
+    public volatile string Mode = "all";       // "all", "apps" (only Apps) or "off"
+    public volatile string[] Apps = new string[0];
     public event Action<FieldState> Changed;
 
     readonly uint myPid;
@@ -1748,7 +1748,7 @@ class FieldWatcher
         string proc = Name(pid);
         string mode = Mode;
         var st = new FieldState { Window = fg };
-        if (mode == "off" || TextFocus.IsBlocked(proc) || (mode == "slack" && proc != "slack")) { Clear(); Raise(st); return; }
+        if (mode == "off" || TextFocus.IsBlocked(proc) || (mode == "apps" && Array.IndexOf(Apps, proc) < 0)) { Clear(); Raise(st); return; }
 
         Wake(fg);
         System.Windows.Automation.AutomationElement el = null;
@@ -2078,20 +2078,47 @@ class TrayApp : ApplicationContext
         var __ = overlay.Handle; __ = popup.Handle;
 
         string saved = Settings.Get("Badge", "all");
-        badgeMode = saved == "1" ? "all" : saved == "0" ? "off" : saved;
+        badgeMode = saved == "1" ? "all" : saved == "0" ? "off" : saved == "slack" ? "apps" : saved; // old "only Slack" -> selected apps
+        if (saved == "slack" && Settings.Get("BadgeApps", null) == null) Settings.Set("BadgeApps", "slack");
+        selectedApps = new HashSet<string>(Settings.Get("BadgeApps", "slack,claude").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open editor", null, delegate { form.ShowAndFocus(); });
         menu.Items.Add("Settings…", null, delegate { form.PromptForKey(); });
         var badgeMenu = new ToolStripMenuItem("Inline checking");
         var modeAll = new ToolStripMenuItem("In all apps");
-        var modeSlack = new ToolStripMenuItem("Only in Slack");
         var modeOff = new ToolStripMenuItem("Off (hotkeys only)");
         modeAll.Click += delegate { SetMode("all"); };
-        modeSlack.Click += delegate { SetMode("slack"); };
         modeOff.Click += delegate { SetMode("off"); };
-        badgeMenu.DropDownItems.AddRange(new ToolStripItem[] { modeAll, modeSlack, modeOff });
-        badgeMenu.DropDownOpening += delegate { modeAll.Checked = badgeMode == "all"; modeSlack.Checked = badgeMode == "slack"; modeOff.Checked = badgeMode == "off"; };
+        badgeMenu.DropDownItems.Add(modeAll);
+        badgeMenu.DropDownItems.Add(new ToolStripSeparator());
+        // one tick-box per app; ticking one also switches to "selected apps"
+        var appItems = new List<ToolStripMenuItem>();
+        foreach (var app in KnownApps)
+        {
+            string key = app[0];
+            var it = new ToolStripMenuItem(app[1]) { Tag = key };
+            it.Click += delegate
+            {
+                if (badgeMode != "apps") selectedApps = new HashSet<string> { key };   // coming from "all"/"off": start with just this app
+                else if (!selectedApps.Remove(key)) selectedApps.Add(key);
+                Settings.Set("BadgeApps", string.Join(",", selectedApps));
+                watcher.Apps = AppProcs();
+                SetMode("apps");
+            };
+            it.MouseDown += delegate { badgeMenu.DropDown.AutoClose = false; };   // keep the list open while ticking
+            it.MouseUp += delegate { badgeMenu.DropDown.AutoClose = true; };
+            appItems.Add(it);
+            badgeMenu.DropDownItems.Add(it);
+        }
+        badgeMenu.DropDownItems.Add(new ToolStripSeparator());
+        badgeMenu.DropDownItems.Add(modeOff);
+        badgeMenu.DropDownOpening += delegate
+        {
+            modeAll.Checked = badgeMode == "all"; modeOff.Checked = badgeMode == "off";
+            // app ticks only show while checking is limited to those apps; clicking one switches to that mode
+            foreach (var it in appItems) it.Checked = badgeMode == "apps" && selectedApps.Contains((string)it.Tag);
+        };
         menu.Items.Add(badgeMenu);
         // Auto-start is on by default (first run); after that the user's choice is kept.
         // While on, the startup entry is refreshed so it always points at this exe, even if it was moved.
@@ -2118,13 +2145,31 @@ class TrayApp : ApplicationContext
             tray.ShowBalloonTip(4000, "Writing assistant is running",
                 "Mistakes are underlined as you type. Hover one to fix it, or click the round button to Auto-fix.", ToolTipIcon.Info);
 
-        watcher = new FieldWatcher(myPid) { Mode = badgeMode };
+        watcher = new FieldWatcher(myPid) { Mode = badgeMode, Apps = AppProcs() };
         watcher.Changed += s => { try { form.BeginInvoke((Action)(() => OnState(s))); } catch { } };
         watcher.Start();
 
         hoverTimer = new System.Windows.Forms.Timer { Interval = 120 };
         hoverTimer.Tick += delegate { OnHoverTick(); };
         hoverTimer.Start();
+    }
+
+    // Apps offered under "Only in selected apps": key, menu name, process names.
+    static readonly string[][] KnownApps = {
+        new[] {"slack", "Slack", "slack"},
+        new[] {"claude", "Claude desktop", "claude"},
+        new[] {"teams", "Microsoft Teams", "ms-teams,teams"},
+        new[] {"outlook", "Outlook", "outlook,olk"},
+        new[] {"chrome", "Google Chrome", "chrome"},
+        new[] {"edge", "Microsoft Edge", "msedge"},
+        new[] {"whatsapp", "WhatsApp", "whatsapp"},
+        new[] {"discord", "Discord", "discord"}
+    };
+    HashSet<string> selectedApps;
+
+    string[] AppProcs()
+    {
+        return KnownApps.Where(a => selectedApps.Contains(a[0])).SelectMany(a => a[2].Split(',')).ToArray();
     }
 
     void SetMode(string mode)
@@ -2512,7 +2557,7 @@ class TrayApp : ApplicationContext
             "  Ctrl+Z in your app undoes any fix.\n\n" +
             "In apps that hide their text (some chat apps), the button sits on the window\n" +
             "and checks your text when clicked instead of underlining it live.\n\n" +
-            "Tray icon → Inline checking: all apps / only Slack / off.\n" +
+            "Tray icon → Inline checking: all apps / only the apps you tick (Slack, Claude…) / off.\n" +
             "Password fields are never read.\n\n" +
             "Spelling/grammar: LanguageTool (languagetool.org). AI: your Claude account via Claude Code.\n" +
             "Your dictionary: " + Settings.DictFile,
