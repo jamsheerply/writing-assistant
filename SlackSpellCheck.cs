@@ -1704,6 +1704,39 @@ class FieldWatcher
         return new Rectangle((int)r.X, (int)r.Y, (int)Math.Ceiling(r.Width), (int)Math.Ceiling(r.Height));
     }
 
+    // A scrolling editor reports its whole content height, part of it off-screen.
+    // Clip it to what its scroll containers and the window actually show.
+    static Rectangle VisibleRect(System.Windows.Automation.AutomationElement el, IntPtr window)
+    {
+        Rectangle r = ToRect(el.Current.BoundingRectangle);
+        if (r.IsEmpty) return r;
+        try
+        {
+            var walker = System.Windows.Automation.TreeWalker.ControlViewWalker;
+            var a = walker.GetParent(el);
+            for (int i = 0; a != null && i < 12; i++)
+            {
+                var cur = a.Current;
+                var b = ToRect(cur.BoundingRectangle);
+                if (b.Width > 0 && b.Height > 0)
+                {
+                    var x = Rectangle.Intersect(r, b);
+                    if (x.Width > 20 && x.Height > 10) r = x;
+                }
+                if (cur.NativeWindowHandle == window.ToInt32()) break;
+                a = walker.GetParent(a);
+            }
+        }
+        catch { }
+        Native.RECT w;
+        if (Native.GetWindowRect(window, out w))
+        {
+            var x = Rectangle.Intersect(r, Rectangle.FromLTRB(w.Left, w.Top, w.Right, w.Bottom));
+            if (x.Width > 20 && x.Height > 10) r = x;
+        }
+        return r;
+    }
+
     public static System.Windows.Automation.Text.TextPatternRange RangeFor(System.Windows.Automation.TextPattern tp, int offset, int length)
     {
         var r = tp.DocumentRange.Clone();
@@ -1774,7 +1807,7 @@ class FieldWatcher
             var fi = TextFocus.Detect(fg, proc, mode == "all");
             if (fi.Kind == 0 && el != null && editable)
             {
-                var b = ToRect(el.Current.BoundingRectangle);
+                var b = VisibleRect(el, fg);
                 if (b.Width > 20) { fi.Kind = 1; fi.Anchor = b; }
             }
             st.Kind = fi.Kind; st.Anchor = fi.Anchor;
@@ -1782,7 +1815,7 @@ class FieldWatcher
             return;
         }
 
-        Rectangle field = ToRect(el.Current.BoundingRectangle);
+        Rectangle field = VisibleRect(el, fg);
         var now = DateTime.Now;
         lock (gate)
         {
@@ -2224,7 +2257,7 @@ class TrayApp : ApplicationContext
         int inset = (int)(14 * badge.DpiScale);
         if (f.Kind == 1)
             p = r.Height >= s * 2 ? new Point(r.Right - s - inset, r.Bottom - s - inset)          // tall box: bottom-right corner, inside
-                                  : new Point(r.Right - s - inset, r.Top + (r.Height - s) / 2);   // one-line box: inside the right end
+                                  : new Point(r.Right - s - (int)(2 * badge.DpiScale), r.Top + (r.Height - s) / 2);   // one-line box: snug against the send button
         else
         {
             int offR = Settings.GetInt("BadgeRight", (int)(30 * badge.DpiScale));
