@@ -401,6 +401,39 @@ static class Claude
     }
 }
 
+// Activity log: %APPDATA%\SlackSpellCheck\app.log (rolls over to app.old.log at 1 MB).
+// Records what the app does (start, checks, fixes, errors), never the text you type.
+static class Log
+{
+    public static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SlackSpellCheck", "app.log");
+    public static string Tag = "app";
+    static readonly object gate = new object();
+
+    public static void Info(string msg) { Write("INFO ", msg); }
+    public static void Warn(string msg) { Write("WARN ", msg); }
+    public static void Error(string msg, Exception ex) { Write("ERROR", msg + (ex != null ? ": " + ex : "")); }
+
+    static void Write(string level, string msg)
+    {
+        try
+        {
+            lock (gate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(File_));
+                if (File.Exists(File_) && new FileInfo(File_).Length > 1024 * 1024)
+                {
+                    string old = Path.Combine(Path.GetDirectoryName(File_), "app.old.log");
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(File_, old);
+                }
+                File.AppendAllText(File_, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + level + "  [" + Tag + " " +
+                    System.Diagnostics.Process.GetCurrentProcess().Id + "]  " + msg + Environment.NewLine);
+            }
+        }
+        catch { }
+    }
+}
+
 static class Settings
 {
     const string Key = @"Software\SlackSpellCheck";
@@ -433,7 +466,7 @@ static class Settings
         {
             using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
             {
-                if (value) k.SetValue("SlackSpellCheck", "\"" + Application.ExecutablePath + "\"");
+                if (value) k.SetValue("SlackSpellCheck", "\"" + Application.ExecutablePath + "\" --autostart");
                 else k.DeleteValue("SlackSpellCheck", false);
             }
         }
@@ -1612,6 +1645,7 @@ class FieldWatcher
     readonly HashSet<IntPtr> woken = new HashSet<IntPtr>();
     System.Windows.Automation.AutomationElement element;
     string lastText, checkedText;
+    string lastLoggedProc;
     DateTime lastChange, lastCheck = DateTime.MinValue, backoffUntil = DateTime.MinValue, lastRects = DateTime.MinValue;
     List<Issue> issues = new List<Issue>();
     List<Mark> marks;
@@ -1821,7 +1855,11 @@ class FieldWatcher
         {
             bool same = false;
             try { same = element != null && System.Windows.Automation.Automation.Compare(element, el); } catch { }
-            if (!same) { element = el; lastText = null; checkedText = null; issues = new List<Issue>(); marks = null; }
+            if (!same)
+            {
+                element = el; lastText = null; checkedText = null; issues = new List<Issue>(); marks = null;
+                if (proc != lastLoggedProc) { lastLoggedProc = proc; Log.Info("Watching a text box in " + proc); }
+            }
             if (text != lastText) { lastText = text; lastChange = now; marks = null; }
             if (text.Trim().Length == 0) { checkedText = text; issues = new List<Issue>(); }
         }
@@ -1838,14 +1876,18 @@ class FieldWatcher
             try
             {
                 var found = LanguageTool.Check(text, Settings.Get("Language", "en-US"));
-                lock (gate) { issues = Dict.Filter(found, text); checkedText = text; marks = null; }
+                int n;
+                lock (gate) { issues = Dict.Filter(found, text); checkedText = text; marks = null; n = issues.Count; }
+                Log.Info("Checked " + text.Length + " chars in " + proc + ": " + n + " issue(s), " + (int)(DateTime.Now - now).TotalMilliseconds + " ms");
             }
             catch (WebException ex)
             {
                 var resp = ex.Response as HttpWebResponse;
-                backoffUntil = DateTime.Now.AddSeconds(resp != null && (int)resp.StatusCode == 429 ? 45 : 8);
+                bool limited = resp != null && (int)resp.StatusCode == 429;
+                backoffUntil = DateTime.Now.AddSeconds(limited ? 45 : 8);
+                Log.Warn(limited ? "LanguageTool rate limit hit, pausing checks for 45 s" : "LanguageTool unreachable (" + ex.Message + "), retrying in 8 s");
             }
-            catch { backoffUntil = DateTime.Now.AddSeconds(8); }
+            catch (Exception ex) { backoffUntil = DateTime.Now.AddSeconds(8); Log.Error("Check failed", ex); }
             st = new FieldState { Window = fg, Kind = 1, Anchor = field, Uia = true, Text = text };
         }
 
@@ -2158,10 +2200,23 @@ class TrayApp : ApplicationContext
         if (Settings.Get("AutoStartChosen", null) == null) { Settings.StartWithWindows = true; Settings.Set("AutoStartChosen", "1"); }
         else if (Settings.StartWithWindows) Settings.StartWithWindows = true;
         var startup = new ToolStripMenuItem("Start with Windows") { Checked = Settings.StartWithWindows };
-        startup.Click += delegate { Settings.StartWithWindows = !Settings.StartWithWindows; };
+        startup.Click += delegate
+        {
+            Settings.StartWithWindows = !Settings.StartWithWindows;
+            Log.Info("Start with Windows turned " + (Settings.StartWithWindows ? "on" : "off"));
+        };
         menu.Items.Add(startup);
         menu.Opening += delegate { startup.Checked = Settings.StartWithWindows; };
         menu.Items.Add("How to use", null, delegate { ShowHelp(); });
+        menu.Items.Add("Open activity log", null, delegate
+        {
+            try
+            {
+                if (!File.Exists(Log.File_)) Log.Info("Log opened");
+                System.Diagnostics.Process.Start("notepad.exe", "\"" + Log.File_ + "\"");
+            }
+            catch (Exception ex) { Log.Error("Could not open the log", ex); }
+        });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, delegate { Quit(); });
 
@@ -2172,6 +2227,15 @@ class TrayApp : ApplicationContext
         hk.Pressed += OnHotkey;
         bool okG = Native.RegisterHotKey(hk.Handle, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)Keys.G);
         bool okF = Native.RegisterHotKey(hk.Handle, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)Keys.F);
+        Log.Info("Inline checking: " + ModeText() + "; start with Windows: " + (Settings.StartWithWindows ? "on" : "off") +
+                 "; AI model: " + Settings.Model + "; hotkeys Ctrl+Alt+G " + (okG ? "ok" : "TAKEN") + ", Ctrl+Alt+F " + (okF ? "ok" : "TAKEN"));
+        Microsoft.Win32.SystemEvents.PowerModeChanged += (s, e) =>
+        {
+            if (e.Mode == Microsoft.Win32.PowerModes.Suspend) Log.Info("PC going to sleep");
+            else if (e.Mode == Microsoft.Win32.PowerModes.Resume) Log.Info("PC woke up, still running");
+        };
+        Microsoft.Win32.SystemEvents.SessionEnding += (s, e) =>
+            Log.Info("Windows is " + (e.Reason == Microsoft.Win32.SessionEndReasons.SystemShutdown ? "shutting down / restarting" : "signing out"));
         if (!okG || !okF)
             tray.ShowBalloonTip(5000, "Writing assistant", (okG ? "Ctrl+Alt+F" : "Ctrl+Alt+G") + " is already used by another app. Use the round button instead.", ToolTipIcon.Warning);
         else
@@ -2205,11 +2269,17 @@ class TrayApp : ApplicationContext
         return KnownApps.Where(a => selectedApps.Contains(a[0])).SelectMany(a => a[2].Split(',')).ToArray();
     }
 
+    string ModeText()
+    {
+        return badgeMode == "all" ? "all apps" : badgeMode == "off" ? "off" : "only " + string.Join(", ", selectedApps);
+    }
+
     void SetMode(string mode)
     {
         badgeMode = mode;
         watcher.Mode = mode;
         Settings.Set("Badge", mode);
+        Log.Info("Inline checking set to: " + ModeText());
         if (mode == "off") { badge.Hide(); overlay.Hide(); popup.Hide(); }
     }
 
@@ -2441,6 +2511,8 @@ class TrayApp : ApplicationContext
             applying = false;
             watcher.Recheck();
             int done = t.IsFaulted ? 0 : t.Result;
+            if (t.IsFaulted) Log.Error("Auto-fix failed", t.Exception.GetBaseException());
+            Log.Info("Applied " + done + " of " + ordered.Count + " fix(es) in place");
             if (done < ordered.Count)
                 tray.ShowBalloonTip(2500, "Some fixes were skipped", "The text changed while fixing. It's being checked again.", ToolTipIcon.None);
         }, TaskScheduler.FromCurrentSynchronizationContext());
@@ -2467,6 +2539,7 @@ class TrayApp : ApplicationContext
         popup.Hide();
         Clip.PasteInto(s.Window, text, s.SelectAll);
         badge.SetState(-1);
+        Log.Info("Applied " + list.Count + " fix(es) via clipboard paste");
     }
 
     // Rewrite the whole text with Claude and replace it in the app.
@@ -2486,15 +2559,20 @@ class TrayApp : ApplicationContext
         string model = Settings.Model;
         IntPtr target = s.Window;
         bool selectAll = s.Captured ? s.SelectAll : true;
+        var started = DateTime.Now;
+        Log.Info("AI rewrite started (" + label.TrimEnd('.', '…') + ", model " + model + ", " + text.Length + " chars)");
         Task.Run(() => Claude.Rewrite(text, instruction, model)).ContinueWith(t =>
         {
             aiBusy = false;
             popup.Busy = false;
+            string secs = (DateTime.Now - started).TotalSeconds.ToString("0.0") + " s";
             if (t.IsFaulted)
             {
+                Log.Warn("AI rewrite failed after " + secs + ": " + t.Exception.GetBaseException().Message);
                 BuildSummary(s, "AI failed: " + t.Exception.GetBaseException().Message);
                 return;
             }
+            Log.Info("AI rewrite done in " + secs);
             popup.Hide();
             if (Native.GetForegroundWindow() != target)
             {
@@ -2599,6 +2677,7 @@ class TrayApp : ApplicationContext
 
     void Quit()
     {
+        Log.Info("Exit chosen from the tray menu");
         watcher.Stop();
         hoverTimer.Stop();
         Native.UnregisterHotKey(hk.Handle, 1);
@@ -2617,7 +2696,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    const string Version = "1.2.0";
+    public const string Version = "1.2.2";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
@@ -2705,6 +2784,7 @@ static class McpServer
     {
         string name = p.ContainsKey("name") ? p["name"] as string : "";
         var args = (p.ContainsKey("arguments") ? p["arguments"] as Dictionary<string, object> : null) ?? new Dictionary<string, object>();
+        Log.Info("Claude called tool " + name);
         try
         {
             if (name == "check_spelling_grammar") return Text(Check(Arg(args, "text"), Arg(args, "language")), false);
@@ -2771,16 +2851,83 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        if (args.Any(a => a.Equals("--mcp", StringComparison.OrdinalIgnoreCase))) { McpServer.Run(); return; }
+        if (args.Any(a => a.Equals("--mcp", StringComparison.OrdinalIgnoreCase)))
+        {
+            Log.Tag = "mcp";
+            Log.Info("MCP server started (v" + McpServer.Version + ")");
+            try { McpServer.Run(); } catch (Exception ex) { Log.Error("MCP server crashed", ex); throw; }
+            Log.Info("MCP server stopped (Claude closed the connection)");
+            return;
+        }
+        bool auto = args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
+        // Started from inside a packaged (MSIX) app such as Claude desktop: Windows would keep our settings
+        // and the auto-start entry in that app's private registry, where sign-in never looks. Relaunch normally.
+        if (InPackage())
+        {
+            Log.Warn("Launched inside a packaged app; relaunching through Explorer so settings and auto-start stick");
+            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + Application.ExecutablePath + "\""); return; }
+            catch (Exception ex) { Log.Error("Relaunch failed, continuing here", ex); }
+        }
         bool created;
         using (var mutex = new Mutex(true, "SlackSpellCheck_SingleInstance", out created))
         {
-            if (!created) { MessageBox.Show("Slack Spell Check is already running (see the system tray).", "Slack Spell Check"); return; }
+            if (!created)
+            {
+                Log.Info("Second launch ignored: already running");
+                if (!auto) MessageBox.Show("Slack Spell Check is already running (see the system tray).", "Slack Spell Check");
+                return;
+            }
+            Log.Info("Started v" + McpServer.Version + (auto ? " by Windows at sign-in" : " manually") + " from " + Application.ExecutablePath);
             try { Native.SetProcessDPIAware(); } catch { }
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            // An error in a UI handler is logged and skipped instead of closing the app.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => LogError(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => LogError(e.ExceptionObject as Exception);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new TrayApp());
+            Log.Info("Exited");
         }
+    }
+
+    static void LogError(Exception ex) { Log.Error("Unhandled error", ex); }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct PROCESSENTRY32
+    {
+        public uint dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID, cntThreads, th32ParentProcessID;
+        public int pcPriClassBase; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snap, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, int flags, StringBuilder name, ref int size);
+
+    // True when one of our parent processes is a packaged (MSIX) app, e.g. started from Claude desktop's terminal.
+    static bool InPackage()
+    {
+        try
+        {
+            var parent = new Dictionary<uint, uint>();
+            IntPtr snap = CreateToolhelp32Snapshot(2, 0); // TH32CS_SNAPPROCESS
+            var e = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32)) };
+            if (Process32FirstW(snap, ref e)) do parent[e.th32ProcessID] = e.th32ParentProcessID; while (Process32NextW(snap, ref e));
+            CloseHandle(snap);
+            uint pid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            for (int i = 0; i < 8 && parent.TryGetValue(pid, out pid) && pid > 4; i++)
+            {
+                IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+                if (h == IntPtr.Zero) continue;
+                var sb = new StringBuilder(1024); int size = sb.Capacity;
+                bool ok = QueryFullProcessImageNameW(h, 0, sb, ref size);
+                CloseHandle(h);
+                if (ok && sb.ToString().IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+        }
+        catch { }
+        return false;
     }
 }

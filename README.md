@@ -73,7 +73,13 @@ claude mcp add writing-assistant --scope user -- "C:\path\to\WritingAssistant.ex
 
 - Text you type in watched text boxes is sent to **LanguageTool** for checking. Turn inline checking off (tray menu) for sensitive work, or limit it to *selected apps*.
 - AI rewrites send the text to **Anthropic** under your own Claude account.
-- Password fields are never read. Nothing is stored except your settings (registry, `HKCU\Software\SlackSpellCheck`) and personal dictionary (`%APPDATA%\SlackSpellCheck\dictionary.txt`).
+- Password fields are never read. Nothing is stored except your settings (registry, `HKCU\Software\SlackSpellCheck`), your personal dictionary (`%APPDATA%\SlackSpellCheck\dictionary.txt`) and an activity log.
+
+## Activity log
+
+Tray icon → **Open activity log** shows what the app has been doing: when it started (by Windows at sign-in or by hand), sleep/wake, which app's text box it's watching, each check (length, number of issues, time taken), fixes applied, AI rewrites, LanguageTool rate limits and any errors. It never records the text you type.
+
+The log is at `%APPDATA%\SlackSpellCheck\app.log` and rolls over to `app.old.log` at 1 MB.
 
 ## Build from source
 
