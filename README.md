@@ -28,6 +28,7 @@ A lightweight Windows tray app that checks your spelling and grammar **inline, i
 | See mistakes | Just type. After a short pause, mistakes are underlined in the app you're typing in. |
 | Fix one mistake | Hover the underline → click the green suggestion. |
 | Fix everything | Click the round button next to the text box → **✓ Auto-fix all**. |
+| Fix spelling & grammar with AI, keeping your words and tone | Round button → **✨ Fix with AI**. |
 | Make it professional | Round button → **✨ Make professional**, or press `Ctrl+Alt+F`. |
 | Paraphrase (Professional, Friendly, Shorter, Simple, Creative…) | Round button → **Rewrite…** |
 | Synonyms | In the editor window, double-click any word. |
@@ -77,7 +78,7 @@ claude mcp add writing-assistant --scope user -- "C:\path\to\WritingAssistant.ex
 
 ## Activity log
 
-Tray icon → **Open activity log** shows what the app has been doing: when it started (by Windows at sign-in or by hand), sleep/wake, which app's text box it's watching, each check (length, number of issues, time taken), fixes applied, AI rewrites, LanguageTool rate limits and any errors. It never records the text you type.
+Tray icon → **Open activity log** shows what the app has been doing: when it started (by Windows at sign-in or by hand), sleep/wake, which app's text box it's watching, each check (length, number of issues, time taken), fixes applied, AI rewrites with their **token usage** (input/output, cache, API-equivalent cost and a running total for the day), LanguageTool rate limits and any errors. The token count also shows after each AI rewrite. It never records the text you type.
 
 The log is at `%APPDATA%\SlackSpellCheck\app.log` and rolls over to `app.old.log` at 1 MB.
 

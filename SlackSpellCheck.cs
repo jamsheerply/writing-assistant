@@ -248,15 +248,15 @@ static class Claude
         get { return Settings.Get("Tone", "professional") == "professional"; }
         set { Settings.Set("Tone", value ? "professional" : "keep"); }
     }
+    public const string ProfessionalInstruction =
+        "Fix all spelling, grammar and punctuation mistakes and make the message sound clear, polite and professional " +
+        "for a work Slack channel. Keep the meaning and all details, keep it concise and natural (not stiff or overly formal).";
+    // Only correct what was written: same words, same tone.
+    public const string CorrectOnlyInstruction =
+        "Fix all spelling, grammar and punctuation mistakes. Change as little as possible and keep the original wording and tone.";
     public static string FixInstruction
     {
-        get
-        {
-            return Professional
-                ? "Fix all spelling, grammar and punctuation mistakes and make the message sound clear, polite and professional " +
-                  "for a work Slack channel. Keep the meaning and all details, keep it concise and natural (not stiff or overly formal)."
-                : "Fix all spelling, grammar and punctuation mistakes. Change as little as possible and keep the original wording and tone.";
-        }
+        get { return Professional ? ProfessionalInstruction : CorrectOnlyInstruction; }
     }
 
     const string SystemPrompt =
@@ -381,6 +381,7 @@ static class Claude
         }
         string result = root.ContainsKey("result") && root["result"] != null ? root["result"].ToString() : "";
         bool isError = root.ContainsKey("is_error") && root["is_error"] is bool && (bool)root["is_error"];
+        RecordUsage(root, model);
         if (isError) throw new Exception(Friendly(result != "" ? result : (root.ContainsKey("subtype") ? root["subtype"].ToString() : "unknown error")));
 
         result = result.Trim();
@@ -389,6 +390,50 @@ static class Claude
         result = result.Trim();
         if (result == "") throw new Exception("Claude returned an empty reply.");
         return result;
+    }
+
+    // Token usage of the last AI call, e.g. "1,240 tokens (1,180 in, 60 out) · today 8,415", for the log and the UI.
+    public static string LastUsage = "";
+    static readonly object usageGate = new object();
+
+    static long Num(Dictionary<string, object> d, string key)
+    {
+        object v;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return 0;
+        try { return Convert.ToInt64(v); } catch { return 0; }
+    }
+
+    static void RecordUsage(Dictionary<string, object> root, string model)
+    {
+        try
+        {
+            var u = root.ContainsKey("usage") ? root["usage"] as Dictionary<string, object> : null;
+            if (u == null) return;
+            long fresh = Num(u, "input_tokens"), cacheNew = Num(u, "cache_creation_input_tokens"),
+                 cacheRead = Num(u, "cache_read_input_tokens"), output = Num(u, "output_tokens");
+            long input = fresh + cacheNew + cacheRead, total = input + output;
+            double cost = 0;
+            object c;
+            if (root.TryGetValue("total_cost_usd", out c) && c != null) try { cost = Convert.ToDouble(c); } catch { }
+
+            long today; int calls;
+            lock (usageGate)
+            {
+                string day = DateTime.Now.ToString("yyyy-MM-dd");
+                bool sameDay = Settings.Get("TokensDay", "") == day;
+                today = (sameDay ? Settings.GetInt64("TokensToday") : 0) + total;
+                calls = (sameDay ? (int)Settings.GetInt64("AiCallsToday") : 0) + 1;
+                Settings.Set("TokensDay", day);
+                Settings.Set("TokensToday", today.ToString());
+                Settings.Set("AiCallsToday", calls.ToString());
+            }
+            LastUsage = total.ToString("N0") + " tokens (" + input.ToString("N0") + " in, " + output.ToString("N0") + " out) · today " + today.ToString("N0");
+            Log.Info("AI tokens (" + model + "): " + input.ToString("N0") + " in [" + fresh.ToString("N0") + " new, " + cacheNew.ToString("N0") +
+                     " cache write, " + cacheRead.ToString("N0") + " cache read] + " + output.ToString("N0") + " out = " + total.ToString("N0") +
+                     (cost > 0 ? "; API-equivalent cost $" + cost.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture) : "") +
+                     "; today " + today.ToString("N0") + " tokens in " + calls + " call(s)");
+        }
+        catch (Exception ex) { Log.Error("Could not read token usage", ex); }
     }
 
     static string Friendly(string msg)
@@ -449,6 +494,10 @@ static class Settings
     public static int GetInt(string name, int def)
     {
         int v; return int.TryParse(Get(name, null), out v) ? v : def;
+    }
+    public static long GetInt64(string name)
+    {
+        long v; return long.TryParse(Get(name, null), out v) ? v : 0;
     }
     public static void Set(string name, string val)
     {
@@ -1370,7 +1419,7 @@ class CheckerForm : Form
             aiUndo.Push(text);
             ReplaceText(t.Result);
             UpdateButtons();
-            SetStatus("✨ " + label + " done. Undo restores your original.");
+            SetStatus("✨ " + label + " done (" + Claude.LastUsage + "). Undo restores your original.");
             RunCheck();
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
@@ -1406,7 +1455,7 @@ class CheckerForm : Form
             outBox.Select(0, 0);
             btnRephrase.Text = "Rephrase again";
             btnUseThis.Enabled = true;
-            rewriteHint.Text = modeName + ": " + changed.Count + " words changed (orange).";
+            rewriteHint.Text = modeName + ": " + changed.Count + " words changed (orange) · " + Claude.LastUsage;
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -2438,7 +2487,11 @@ class TrayApp : ApplicationContext
         if (fixable.Count > 0)
             popup.Chip(actions, "✓  Auto-fix all", Green, Color.White, () => AutoFixAll(s));
         if (!string.IsNullOrWhiteSpace(s.Text))
-            popup.Chip(actions, Claude.Professional ? "✨  Make professional" : "✨  Fix with AI", Accent, Color.White, () => AiReplace(s, Claude.FixInstruction, "Rewriting with AI…"));
+        {
+            // Fix with AI: spelling and grammar only, your words and tone stay. Make professional: also polishes the tone.
+            popup.Chip(actions, "✨  Fix with AI", Color.FromArgb(237, 233, 254), Accent, () => AiReplace(s, Claude.CorrectOnlyInstruction, "Fixing spelling and grammar…"));
+            popup.Chip(actions, "✨  Make professional", Accent, Color.White, () => AiReplace(s, Claude.ProfessionalInstruction, "Making it professional…"));
+        }
 
         foreach (var m in s.Marks.Take(6))
         {
@@ -2584,7 +2637,7 @@ class TrayApp : ApplicationContext
             applying = false;
             watcher.Recheck();
             badge.SetState(-1);
-            tray.ShowBalloonTip(2500, "✨ Done", "Not happy? Press Ctrl+Z to undo.", ToolTipIcon.Info);
+            tray.ShowBalloonTip(3500, "✨ Done", (Claude.LastUsage != "" ? Claude.LastUsage + "\n" : "") + "Not happy? Press Ctrl+Z to undo.", ToolTipIcon.Info);
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -2593,7 +2646,8 @@ class TrayApp : ApplicationContext
     {
         var m = new ContextMenuStrip { Font = new Font("Segoe UI", 9.75f) };
         m.Items.Add("✓  Check / Auto-fix", null, delegate { ShowSummary(); });
-        m.Items.Add("✨  Fix with AI in place", null, delegate { AiFixHotkey(); });
+        m.Items.Add("✨  Fix spelling & grammar with AI", null, delegate { AiFixIn(Claude.CorrectOnlyInstruction, "Fixing spelling and grammar…"); });
+        m.Items.Add("✨  Make professional", null, delegate { AiFixIn(Claude.ProfessionalInstruction, "Making it professional…"); });
         m.Items.Add("Rewrite in editor…", null, delegate { OpenEditor(cur.Uia ? cur : CaptureState(), true); });
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Turn off inline checking", null, delegate { SetMode("off"); });
@@ -2618,12 +2672,17 @@ class TrayApp : ApplicationContext
     // Ctrl+Alt+F: fix with AI and replace in place, no window.
     void AiFixHotkey()
     {
+        AiFixIn(Claude.FixInstruction, Claude.Professional ? "Making it professional…" : "Fixing spelling and grammar…");
+    }
+
+    void AiFixIn(string instruction, string label)
+    {
         Native.WaitForModifiersUp();
         FieldState s;
         if (cur.Uia && cur.Window == Native.GetForegroundWindow()) s = cur;
         else s = CaptureState();
         if (string.IsNullOrWhiteSpace(s.Text)) return;
-        AiReplace(s, Claude.FixInstruction, Claude.Professional ? "Making it professional…" : "Fixing with AI…");
+        AiReplace(s, instruction, label);
     }
 
     Captured CaptureFromForeground()
@@ -2696,7 +2755,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.2";
+    public const string Version = "1.2.3";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
