@@ -1788,7 +1788,9 @@ class FieldWatcher
     }
 
     // A scrolling editor reports its whole content height, part of it off-screen.
-    // Clip it to what its scroll containers and the window actually show.
+    // Clip its top and bottom to its scroll containers, and everything to the window.
+    // Only vertically for containers: web layout wrappers can report a narrower width
+    // than the box they hold (Claude desktop does), which would pull the button inwards.
     static Rectangle VisibleRect(System.Windows.Automation.AutomationElement el, IntPtr window)
     {
         Rectangle r = ToRect(el.Current.BoundingRectangle);
@@ -1803,8 +1805,8 @@ class FieldWatcher
                 var b = ToRect(cur.BoundingRectangle);
                 if (b.Width > 0 && b.Height > 0)
                 {
-                    var x = Rectangle.Intersect(r, b);
-                    if (x.Width > 20 && x.Height > 10) r = x;
+                    int top = Math.Max(r.Top, b.Top), bottom = Math.Min(r.Bottom, b.Bottom);
+                    if (bottom - top > 10) r = Rectangle.FromLTRB(r.Left, top, r.Right, bottom);
                 }
                 if (cur.NativeWindowHandle == window.ToInt32()) break;
                 a = walker.GetParent(a);
@@ -1888,7 +1890,8 @@ class FieldWatcher
         {
             Clear();
             var fi = TextFocus.Detect(fg, proc, mode == "all");
-            if (fi.Kind == 0 && el != null && editable)
+            // A real focused text box (e.g. an empty Slack composer) beats the window-corner spot used for chat apps.
+            if (fi.Kind != 1 && el != null && editable)
             {
                 var b = VisibleRect(el, fg);
                 if (b.Width > 20) { fi.Kind = 1; fi.Anchor = b; }
@@ -2794,7 +2797,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.4";
+    public const string Version = "1.2.5";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
