@@ -4,7 +4,7 @@ A lightweight Windows tray app that checks your spelling and grammar **inline, i
 
 - **One small `.exe`, nothing to install.** Runs on any Windows 10/11 PC (uses the built-in .NET Framework 4.8).
 - **Inline underlines as you type.** Red for spelling/grammar, blue for style.
-- **Fix in place.** Hover a mistake and click the suggestion, or click the round button for **Auto-fix all**.
+- **Fix in place.** Hover a mistake and click the suggestion, or click the round button for **Auto-fix**.
 - **✨ Make professional.** One click (or `Ctrl+Alt+F`) rewrites your message with Claude and replaces it in the text box.
 - **Built for chat.** Never flags Slack syntax: `:emoji:`, `@mentions`, `#channels`, links and `` `code` ``.
 - **Works with Claude as an MCP tool.** Claude Code / Claude Desktop can call the checker before posting a message.
@@ -27,9 +27,9 @@ A lightweight Windows tray app that checks your spelling and grammar **inline, i
 |---|---|
 | See mistakes | Just type. After a short pause, mistakes are underlined in the app you're typing in. |
 | Fix one mistake | Hover the underline → click the green suggestion. |
-| Fix everything | Click the round button next to the text box → **✓ Auto-fix all**. |
-| Fix spelling & grammar with AI, keeping your words and tone | Round button → **✨ Fix with AI**. |
-| Make it professional | Round button → **✨ Make professional**, or press `Ctrl+Alt+F`. |
+| Fix everything | Click the round button next to the text box → **✓ Auto-fix**. |
+| Fix spelling & grammar with AI, keeping your words and tone | Round button → **✨ Fix**. |
+| Make it professional | Round button → **✨ Professional**, or press `Ctrl+Alt+F`. |
 | Paraphrase (Professional, Friendly, Shorter, Simple, Creative…) | Round button → **Rewrite…** |
 | Synonyms | In the editor window, double-click any word. |
 | Undo any fix | `Ctrl+Z` in your app. |
@@ -37,6 +37,8 @@ A lightweight Windows tray app that checks your spelling and grammar **inline, i
 **Hotkeys:** `Ctrl+Alt+G` opens the check / Auto-fix card, and `Ctrl+Alt+F` rewrites with AI in place.
 
 **Where it's active:** tray icon → **Inline checking**: *In all apps* (default), just the apps you tick (Slack, Claude desktop, Microsoft Teams, Outlook, Chrome, Edge, WhatsApp, Discord), or *Off* (hotkeys only). Password fields, password managers, terminals and Windows security screens are always skipped.
+
+**Choose the buttons:** tray icon → **Quick menu buttons**. Untick any of Auto-fix, Fix, Professional, the list of mistakes, Rewrite…, Open editor or Settings to hide it from the card.
 
 ## AI setup (optional)
 

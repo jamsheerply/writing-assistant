@@ -2244,6 +2244,28 @@ class TrayApp : ApplicationContext
             foreach (var it in appItems) it.Checked = badgeMode == "apps" && selectedApps.Contains((string)it.Tag);
         };
         menu.Items.Add(badgeMenu);
+        // Quick menu: tick which buttons show on the card that opens from the round button.
+        var cardMenu = new ToolStripMenuItem("Quick menu buttons");
+        foreach (var opt in CardOptions)
+        {
+            string key = opt[0];
+            var it = new ToolStripMenuItem(opt[1]) { Tag = key };
+            it.Click += delegate
+            {
+                if (!hiddenCard.Remove(key)) hiddenCard.Add(key);
+                Settings.Set("CardHidden", string.Join(",", hiddenCard));
+                Log.Info("Quick menu: " + opt[1] + (hiddenCard.Contains(key) ? " hidden" : " shown"));
+                it.Checked = !hiddenCard.Contains(key);
+            };
+            it.MouseDown += delegate { cardMenu.DropDown.AutoClose = false; };   // keep the list open while ticking
+            it.MouseUp += delegate { cardMenu.DropDown.AutoClose = true; };
+            cardMenu.DropDownItems.Add(it);
+        }
+        cardMenu.DropDownOpening += delegate
+        {
+            foreach (ToolStripMenuItem it in cardMenu.DropDownItems) it.Checked = !hiddenCard.Contains((string)it.Tag);
+        };
+        menu.Items.Add(cardMenu);
         // Auto-start is on by default (first run); after that the user's choice is kept.
         // While on, the startup entry is refreshed so it always points at this exe, even if it was moved.
         if (Settings.Get("AutoStartChosen", null) == null) { Settings.StartWithWindows = true; Settings.Set("AutoStartChosen", "1"); }
@@ -2312,6 +2334,19 @@ class TrayApp : ApplicationContext
         new[] {"discord", "Discord", "discord"}
     };
     HashSet<string> selectedApps;
+
+    // Buttons on the quick card: key, menu name. All shown unless unticked.
+    static readonly string[][] CardOptions = {
+        new[] {"autofix", "✓  Auto-fix"},
+        new[] {"aifix", "✨  Fix"},
+        new[] {"pro", "✨  Professional"},
+        new[] {"list", "List of mistakes"},
+        new[] {"rewrite", "Rewrite…"},
+        new[] {"editor", "Open editor"},
+        new[] {"settings", "Settings"}
+    };
+    HashSet<string> hiddenCard = new HashSet<string>(Settings.Get("CardHidden", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+    bool Shown(string key) { return !hiddenCard.Contains(key); }
 
     string[] AppProcs()
     {
@@ -2484,16 +2519,18 @@ class TrayApp : ApplicationContext
 
         var actions = popup.Row(8);
         var fixable = s.Marks.Where(m => m.Issue.Replacements.Count > 0).ToList();
-        if (fixable.Count > 0)
-            popup.Chip(actions, "✓  Auto-fix all", Green, Color.White, () => AutoFixAll(s));
+        if (fixable.Count > 0 && Shown("autofix"))
+            popup.Chip(actions, "✓  Auto-fix", Green, Color.White, () => AutoFixAll(s));
         if (!string.IsNullOrWhiteSpace(s.Text))
         {
             // Fix with AI: spelling and grammar only, your words and tone stay. Make professional: also polishes the tone.
-            popup.Chip(actions, "✨  Fix with AI", Color.FromArgb(237, 233, 254), Accent, () => AiReplace(s, Claude.CorrectOnlyInstruction, "Fixing spelling and grammar…"));
-            popup.Chip(actions, "✨  Make professional", Accent, Color.White, () => AiReplace(s, Claude.ProfessionalInstruction, "Making it professional…"));
+            if (Shown("aifix"))
+                popup.Chip(actions, "✨  Fix", Color.FromArgb(237, 233, 254), Accent, () => AiReplace(s, Claude.CorrectOnlyInstruction, "Fixing spelling and grammar…"));
+            if (Shown("pro"))
+                popup.Chip(actions, "✨  Professional", Accent, Color.White, () => AiReplace(s, Claude.ProfessionalInstruction, "Making it professional…"));
         }
 
-        foreach (var m in s.Marks.Take(6))
+        foreach (var m in s.Marks.Take(Shown("list") ? 6 : 0))
         {
             var i = m.Issue;
             var row = popup.Row(2);
@@ -2510,14 +2547,16 @@ class TrayApp : ApplicationContext
             }
             else popup.Chip(row, i.Label, Color.White, Muted, null, false);
         }
-        if (n > 6) popup.Text_("+" + (n - 6) + " more (Auto-fix fixes them all)", 9f, FontStyle.Regular, Muted, 4);
+        if (n > 6 && Shown("list")) popup.Text_("+" + (n - 6) + " more (Auto-fix fixes them all)", 9f, FontStyle.Regular, Muted, 4);
 
-        var links = popup.Row(0);
-        links.Margin = new Padding(0, (int)(6 * popup.S), 0, 0);
-        string text = s.Text;
-        popup.Link(links, "Rewrite…", () => { popup.Hide(); OpenEditor(s, true); });
-        popup.Link(links, "Open editor", () => { popup.Hide(); OpenEditor(s, false); });
-        popup.Link(links, "Settings", () => { popup.Hide(); form.PromptForKey(); });
+        if (Shown("rewrite") || Shown("editor") || Shown("settings"))
+        {
+            var links = popup.Row(0);
+            links.Margin = new Padding(0, (int)(6 * popup.S), 0, 0);
+            if (Shown("rewrite")) popup.Link(links, "Rewrite…", () => { popup.Hide(); OpenEditor(s, true); });
+            if (Shown("editor")) popup.Link(links, "Open editor", () => { popup.Hide(); OpenEditor(s, false); });
+            if (Shown("settings")) popup.Link(links, "Settings", () => { popup.Hide(); form.PromptForKey(); });
+        }
         popup.ShowAt(badge.Visible ? badge.Bounds : s.Anchor, true);
         popupLastInside = DateTime.Now;
     }
@@ -2646,8 +2685,8 @@ class TrayApp : ApplicationContext
     {
         var m = new ContextMenuStrip { Font = new Font("Segoe UI", 9.75f) };
         m.Items.Add("✓  Check / Auto-fix", null, delegate { ShowSummary(); });
-        m.Items.Add("✨  Fix spelling & grammar with AI", null, delegate { AiFixIn(Claude.CorrectOnlyInstruction, "Fixing spelling and grammar…"); });
-        m.Items.Add("✨  Make professional", null, delegate { AiFixIn(Claude.ProfessionalInstruction, "Making it professional…"); });
+        m.Items.Add("✨  Fix", null, delegate { AiFixIn(Claude.CorrectOnlyInstruction, "Fixing spelling and grammar…"); });
+        m.Items.Add("✨  Professional", null, delegate { AiFixIn(Claude.ProfessionalInstruction, "Making it professional…"); });
         m.Items.Add("Rewrite in editor…", null, delegate { OpenEditor(cur.Uia ? cur : CaptureState(), true); });
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Turn off inline checking", null, delegate { SetMode("off"); });
@@ -2720,7 +2759,7 @@ class TrayApp : ApplicationContext
             "Mistakes get a squiggly underline: red = spelling/grammar, blue = style.\n" +
             "  • Hover an underline and click the green suggestion to fix it.\n" +
             "  • The round button shows how many issues there are. Click it for:\n" +
-            "      ✓ Auto-fix all  ·  ✨ Make professional (AI)  ·  Rewrite…\n\n" +
+            "      ✓ Auto-fix  ·  ✨ Fix (AI)  ·  ✨ Professional (AI)  ·  Rewrite…\n\n" +
             "HOTKEYS\n" +
             "  Ctrl+Alt+G  check / Auto-fix card\n" +
             "  Ctrl+Alt+F  rewrite with AI in place (professional by default)\n" +
@@ -2755,7 +2794,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.3";
+    public const string Version = "1.2.4";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
