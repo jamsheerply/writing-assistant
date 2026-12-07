@@ -1925,6 +1925,7 @@ class FieldWatcher
             {
                 var c = FindComposer(fg);
                 if (c.Width > 20) { fi.Kind = 1; fi.Anchor = c; }
+                else if (proc == "slack") fi.Kind = 0; // no message box on screen (huddle, call, settings): no button
             }
             st.Kind = fi.Kind; st.Anchor = fi.Anchor;
             Raise(st);
@@ -2827,7 +2828,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.6";
+    public const string Version = "1.2.7";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
