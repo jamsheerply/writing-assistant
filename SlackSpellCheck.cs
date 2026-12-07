@@ -1822,6 +1822,30 @@ class FieldWatcher
         return r;
     }
 
+    IntPtr composerWin; Rectangle composerRect; DateTime composerAt;
+    // Finds the message box of a chat window (an Edit named "Message ..." / "Reply ..."), cached for 2 s.
+    Rectangle FindComposer(IntPtr win)
+    {
+        if (win == composerWin && (DateTime.Now - composerAt).TotalSeconds < 2) return composerRect;
+        composerWin = win; composerAt = DateTime.Now; composerRect = Rectangle.Empty;
+        try
+        {
+            var root = System.Windows.Automation.AutomationElement.FromHandle(win);
+            var cond = new System.Windows.Automation.AndCondition(
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Edit),
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.IsKeyboardFocusableProperty, true));
+            foreach (System.Windows.Automation.AutomationElement e in root.FindAll(System.Windows.Automation.TreeScope.Descendants, cond))
+            {
+                string n = e.Current.Name ?? "";
+                if (!(n.StartsWith("Message") || n.StartsWith("Reply"))) continue;
+                var r = ToRect(e.Current.BoundingRectangle);
+                if (r.Width > 100 && r.Height > 10 && r.Bottom > composerRect.Bottom) composerRect = r;
+            }
+        }
+        catch { }
+        return composerRect;
+    }
+
     public static System.Windows.Automation.Text.TextPatternRange RangeFor(System.Windows.Automation.TextPattern tp, int offset, int length)
     {
         var r = tp.DocumentRange.Clone();
@@ -1895,6 +1919,12 @@ class FieldWatcher
             {
                 var b = VisibleRect(el, fg);
                 if (b.Width > 20) { fi.Kind = 1; fi.Anchor = b; }
+            }
+            // Still only the window-corner spot: look the chat composer up by name ("Message to #channel").
+            if (fi.Kind == 2)
+            {
+                var c = FindComposer(fg);
+                if (c.Width > 20) { fi.Kind = 1; fi.Anchor = c; }
             }
             st.Kind = fi.Kind; st.Anchor = fi.Anchor;
             Raise(st);
@@ -2797,7 +2827,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.5";
+    public const string Version = "1.2.6";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
