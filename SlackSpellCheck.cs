@@ -33,6 +33,7 @@ static class Native
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -2898,7 +2899,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.10";
+    public const string Version = "1.2.11";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
@@ -3080,7 +3081,8 @@ static class Program
                 return;
             }
             Log.Info("Started v" + McpServer.Version + (auto ? " by Windows at sign-in" : " manually") + " from " + Application.ExecutablePath);
-            try { Native.SetProcessDPIAware(); } catch { }
+            // Per-monitor aware, so positions are right when the screens have different scaling (e.g. 125% and 100%).
+            try { if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDPIAware(); } catch { try { Native.SetProcessDPIAware(); } catch { } }
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             // An error in a UI handler is logged and skipped instead of closing the app.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
