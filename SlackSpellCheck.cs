@@ -518,7 +518,26 @@ static class Settings
                 if (value) k.SetValue("SlackSpellCheck", "\"" + Application.ExecutablePath + "\" --autostart");
                 else k.DeleteValue("SlackSpellCheck", false);
             }
+            StartupShortcut(value);
         }
+    }
+    // Second trigger: a shortcut in the Startup folder, in case Windows skips the Run entry (e.g. on a quick restart).
+    // Two launches are harmless: the second copy sees the first and exits quietly.
+    static void StartupShortcut(bool on)
+    {
+        try
+        {
+            string lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "SlackSpellCheck.lnk");
+            if (!on) { if (File.Exists(lnk)) File.Delete(lnk); return; }
+            var shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            var sc = shell.GetType().InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+            Action<string, object> set = (n, v) => sc.GetType().InvokeMember(n, System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { v });
+            set("TargetPath", Application.ExecutablePath);
+            set("Arguments", "--autostart");
+            set("WorkingDirectory", Path.GetDirectoryName(Application.ExecutablePath));
+            sc.GetType().InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+        }
+        catch (Exception ex) { Log.Warn("Could not update the Startup folder shortcut: " + ex.Message); }
     }
     public static HashSet<string> LoadDictionary()
     {
@@ -1684,6 +1703,7 @@ class FieldWatcher
     public const int MaxLen = 6000;
     public volatile string Mode = "all";       // "all", "apps" (only Apps) or "off"
     public volatile string[] Apps = new string[0];
+    public volatile bool ZohoDesk;             // also check Chrome/Edge tabs on Zoho Desk, even when the browser is not ticked
     public event Action<FieldState> Changed;
 
     readonly uint myPid;
@@ -1822,6 +1842,29 @@ class FieldWatcher
         return r;
     }
 
+    IntPtr urlWin; bool urlIsDesk; DateTime urlAt;
+    // True when the foreground Chrome/Edge tab is on Zoho Desk (reads the address bar, cached for 1.5 s).
+    bool OnZohoDesk(IntPtr win, string proc)
+    {
+        if (proc != "chrome" && proc != "msedge") return false;
+        if (win == urlWin && (DateTime.Now - urlAt).TotalSeconds < 1.5) return urlIsDesk;
+        urlWin = win; urlAt = DateTime.Now; urlIsDesk = false;
+        try
+        {
+            var root = System.Windows.Automation.AutomationElement.FromHandle(win);
+            var e = root.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.NameProperty, "Address and search bar"));
+            object vp;
+            if (e != null && e.TryGetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern, out vp))
+            {
+                string url = ((System.Windows.Automation.ValuePattern)vp).Current.Value ?? "";
+                urlIsDesk = url.IndexOf("helpdesk.nxgen.io", StringComparison.OrdinalIgnoreCase) >= 0 || url.IndexOf("desk.zoho.", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+        }
+        catch { }
+        return urlIsDesk;
+    }
+
     IntPtr composerWin; Rectangle composerRect; DateTime composerAt;
     // Finds the message box of a chat window (an Edit named "Message ..." / "Reply ..."), cached for 2 s.
     Rectangle FindComposer(IntPtr win)
@@ -1890,7 +1933,7 @@ class FieldWatcher
         string proc = Name(pid);
         string mode = Mode;
         var st = new FieldState { Window = fg };
-        if (mode == "off" || TextFocus.IsBlocked(proc) || (mode == "apps" && Array.IndexOf(Apps, proc) < 0)) { Clear(); Raise(st); return; }
+        if (mode == "off" || TextFocus.IsBlocked(proc) || (mode == "apps" && Array.IndexOf(Apps, proc) < 0 && !(ZohoDesk && OnZohoDesk(fg, proc)))) { Clear(); Raise(st); return; }
 
         Wake(fg);
         System.Windows.Automation.AutomationElement el = null;
@@ -2264,20 +2307,32 @@ class TrayApp : ApplicationContext
                 watcher.Apps = AppProcs();
                 SetMode("apps");
             };
-            it.MouseDown += delegate { badgeMenu.DropDown.AutoClose = false; };   // keep the list open while ticking
-            it.MouseUp += delegate { badgeMenu.DropDown.AutoClose = true; };
             appItems.Add(it);
             badgeMenu.DropDownItems.Add(it);
         }
+        // Zoho Desk only: checks just the Zoho Desk tab in Chrome/Edge, not every site in the browser.
+        var zohoItem = new ToolStripMenuItem("Zoho Desk only (Chrome / Edge tab)");
+        zohoItem.Click += delegate
+        {
+            zohoDesk = !zohoDesk;
+            Settings.Set("ZohoDesk", zohoDesk ? "1" : "0");
+            watcher.ZohoDesk = zohoDesk;
+            if (zohoDesk && badgeMode != "apps") { selectedApps = new HashSet<string>(); Settings.Set("BadgeApps", ""); watcher.Apps = AppProcs(); }
+            Log.Info("Zoho Desk checking turned " + (zohoDesk ? "on" : "off"));
+            SetMode("apps");
+        };
+        badgeMenu.DropDownItems.Insert(2, zohoItem);   // near the top, so the tray flyout can never cover it
         badgeMenu.DropDownItems.Add(new ToolStripSeparator());
         badgeMenu.DropDownItems.Add(modeOff);
         badgeMenu.DropDownOpening += delegate
         {
+            zohoItem.Checked = badgeMode == "apps" && zohoDesk;
             modeAll.Checked = badgeMode == "all"; modeOff.Checked = badgeMode == "off";
             // app ticks only show while checking is limited to those apps; clicking one switches to that mode
             foreach (var it in appItems) it.Checked = badgeMode == "apps" && selectedApps.Contains((string)it.Tag);
         };
         menu.Items.Add(badgeMenu);
+        LiftSubmenu(badgeMenu);
         // Quick menu: tick which buttons show on the card that opens from the round button.
         var cardMenu = new ToolStripMenuItem("Quick menu buttons");
         foreach (var opt in CardOptions)
@@ -2300,6 +2355,7 @@ class TrayApp : ApplicationContext
             foreach (ToolStripMenuItem it in cardMenu.DropDownItems) it.Checked = !hiddenCard.Contains((string)it.Tag);
         };
         menu.Items.Add(cardMenu);
+        LiftSubmenu(cardMenu);
         // Auto-start is on by default (first run); after that the user's choice is kept.
         // While on, the startup entry is refreshed so it always points at this exe, even if it was moved.
         if (Settings.Get("AutoStartChosen", null) == null) { Settings.StartWithWindows = true; Settings.Set("AutoStartChosen", "1"); }
@@ -2347,7 +2403,7 @@ class TrayApp : ApplicationContext
             tray.ShowBalloonTip(4000, "Writing assistant is running",
                 "Mistakes are underlined as you type. Hover one to fix it, or click the round button to Auto-fix.", ToolTipIcon.Info);
 
-        watcher = new FieldWatcher(myPid) { Mode = badgeMode, Apps = AppProcs() };
+        watcher = new FieldWatcher(myPid) { Mode = badgeMode, Apps = AppProcs(), ZohoDesk = zohoDesk };
         watcher.Changed += s => { try { form.BeginInvoke((Action)(() => OnState(s))); } catch { } };
         watcher.Start();
 
@@ -2368,6 +2424,7 @@ class TrayApp : ApplicationContext
         new[] {"discord", "Discord", "discord"}
     };
     HashSet<string> selectedApps;
+    bool zohoDesk = Settings.Get("ZohoDesk", "0") == "1";
 
     // Buttons on the quick card: key, menu name. All shown unless unticked.
     static readonly string[][] CardOptions = {
@@ -2382,6 +2439,19 @@ class TrayApp : ApplicationContext
     HashSet<string> hiddenCard = new HashSet<string>(Settings.Get("CardHidden", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
     bool Shown(string key) { return !hiddenCard.Contains(key); }
 
+    // Keep a tray submenu clear of the taskbar and the tray flyout that sits above it.
+    static void LiftSubmenu(ToolStripMenuItem item)
+    {
+        var dd = item.DropDown;
+        dd.Opened += (s, e) => dd.BeginInvoke((Action)(() => Lift(dd)));   // after Windows has placed it
+    }
+    static void Lift(ToolStripDropDown dd)
+    {
+        var wa = Screen.FromPoint(dd.Location).WorkingArea;
+        int maxBottom = wa.Bottom - (int)(200 * dd.DeviceDpi / 96.0);
+        if (dd.Bottom > maxBottom) dd.Top = Math.Max(wa.Top, dd.Top - (dd.Bottom - maxBottom));
+    }
+
     string[] AppProcs()
     {
         return KnownApps.Where(a => selectedApps.Contains(a[0])).SelectMany(a => a[2].Split(',')).ToArray();
@@ -2389,7 +2459,7 @@ class TrayApp : ApplicationContext
 
     string ModeText()
     {
-        return badgeMode == "all" ? "all apps" : badgeMode == "off" ? "off" : "only " + string.Join(", ", selectedApps);
+        return badgeMode == "all" ? "all apps" : badgeMode == "off" ? "off" : "only " + string.Join(", ", selectedApps.Concat(zohoDesk ? new[] { "Zoho Desk" } : new string[0]));
     }
 
     void SetMode(string mode)
@@ -2828,7 +2898,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.7";
+    public const string Version = "1.2.10";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
