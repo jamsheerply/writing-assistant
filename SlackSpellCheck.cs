@@ -1690,6 +1690,7 @@ class FieldState
     public IntPtr Window;
     public int Kind;            // 0 none, 1 text field, 2 pinned to window
     public Rectangle Anchor;
+    public Rectangle Badge;     // where the round button goes, when different from the text box (Claude: next to Send)
     public bool Uia;            // we can read the text and position of each word
     public string Text;
     public bool Checking, Checked;
@@ -1843,6 +1844,40 @@ class FieldWatcher
         return r;
     }
 
+    IntPtr rowWin; Rectangle rowIn, rowOut; DateTime rowAt;
+    // Claude desktop: put the round button on the same line as Send / mic, just to the left of them,
+    // whether the box is one line or has an image above the text. Falls back to the text box itself.
+    Rectangle ActionRow(IntPtr win, Rectangle field)
+    {
+        if (win == rowWin && field == rowIn && (DateTime.Now - rowAt).TotalSeconds < 1.5) return rowOut;
+        rowWin = win; rowIn = field; rowAt = DateTime.Now; rowOut = field;
+        try
+        {
+            var root = System.Windows.Automation.AutomationElement.FromHandle(win);
+            var all = root.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Button));
+            string[] words = { "Send", "Stop", "Dictat", "Talk to", "Voice" };
+            var hits = new List<Rectangle>();
+            foreach (System.Windows.Automation.AutomationElement e in all)
+            {
+                string n = e.Current.Name ?? "";
+                if (!words.Any(w => n.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                var r = ToRect(e.Current.BoundingRectangle);
+                if (r.Width < 8 || r.Height < 8) continue;
+                if (r.Left < field.Left + field.Width / 2 || r.Right > field.Right + 40) continue;   // right part of the box
+                if (r.Top < field.Top - 60 || r.Bottom > field.Bottom + 120) continue;               // this box, not another one
+                hits.Add(r);
+            }
+            if (hits.Count == 0) return rowOut;
+            var last = hits.OrderByDescending(h => h.Right).First();                                  // Send / Stop
+            var row = hits.Where(h => Math.Abs(h.Top - last.Top) < 12).ToList();
+            int left = row.Min(h => h.Left), top = row.Min(h => h.Top), bottom = row.Max(h => h.Bottom);
+            rowOut = Rectangle.FromLTRB(field.Left, top, left - 4, bottom);
+        }
+        catch { }
+        return rowOut;
+    }
+
     IntPtr urlWin; bool urlIsDesk; DateTime urlAt;
     // True when the foreground Chrome/Edge tab is on Zoho Desk (reads the address bar, cached for 1.5 s).
     bool OnZohoDesk(IntPtr win, string proc)
@@ -1977,6 +2012,7 @@ class FieldWatcher
         }
 
         Rectangle field = VisibleRect(el, fg);
+        Rectangle badgeRect = proc == "claude" ? ActionRow(fg, field) : Rectangle.Empty;
         var now = DateTime.Now;
         lock (gate)
         {
@@ -1990,7 +2026,7 @@ class FieldWatcher
             if (text != lastText) { lastText = text; lastChange = now; marks = null; }
             if (text.Trim().Length == 0) { checkedText = text; issues = new List<Issue>(); }
         }
-        st.Kind = 1; st.Anchor = field; st.Uia = true; st.Text = text;
+        st.Kind = 1; st.Anchor = field; st.Badge = badgeRect; st.Uia = true; st.Text = text;
 
         bool due = text.Trim().Length > 0 && text.Length <= MaxLen && text != checkedText && now > backoffUntil &&
                    (forceCheck || ((now - lastChange).TotalMilliseconds > 900 && (now - lastCheck).TotalMilliseconds > 3000));
@@ -2015,7 +2051,7 @@ class FieldWatcher
                 Log.Warn(limited ? "LanguageTool rate limit hit, pausing checks for 45 s" : "LanguageTool unreachable (" + ex.Message + "), retrying in 8 s");
             }
             catch (Exception ex) { backoffUntil = DateTime.Now.AddSeconds(8); Log.Error("Check failed", ex); }
-            st = new FieldState { Window = fg, Kind = 1, Anchor = field, Uia = true, Text = text };
+            st = new FieldState { Window = fg, Kind = 1, Anchor = field, Badge = badgeRect, Uia = true, Text = text };
         }
 
         lock (gate)
@@ -2511,7 +2547,7 @@ class TrayApp : ApplicationContext
     {
         if (badge.Dragging) return;
         int s = badge.Width;
-        var r = f.Anchor;
+        var r = f.Badge.IsEmpty ? f.Anchor : f.Badge;
         Point p;
         int inset = (int)(14 * badge.DpiScale);
         if (f.Kind == 1)
@@ -2899,7 +2935,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.11";
+    public const string Version = "1.2.12";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
