@@ -352,13 +352,37 @@ static class Claude
         return s;
     }
 
+    // Raised (from a background thread) when a sign-in started by OpenSignIn finishes: true = signed in, false = gave up.
+    public static event Action<bool> SignInFinished;
+
     public static void OpenSignIn(bool sso)
     {
         string exe = FindExe();
         if (exe == null) throw new Exception("Claude Code is not installed.");
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
-            "/k \"echo Sign in to Claude with your company account, then close this window. & \"" + exe + "\" auth login" + (sso ? " --sso" : "") + "\"")
+        var cmd = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+            "/k \"echo Your browser is opening to sign in to Claude. If the page shows a code, paste it here and press Enter. & echo This window closes by itself when you are signed in. & echo. & \"" +
+            exe + "\" auth login" + (sso ? " --sso" : "") + "\"")
         { UseShellExecute = true });
+        Log.Info("Claude sign-in started" + (sso ? " (company SSO)" : ""));
+        // Watch for the sign-in to finish: close the black window and tell the app, so nobody has to come back and click Refresh.
+        var t = new System.Threading.Thread(() =>
+        {
+            var until = DateTime.Now.AddMinutes(10);
+            while (DateTime.Now < until)
+            {
+                System.Threading.Thread.Sleep(3000);
+                Status s;
+                try { s = GetStatus(); } catch { continue; }
+                if (!s.LoggedIn) continue;
+                Log.Info("Claude sign-in finished: " + s.Detail);
+                try { if (!cmd.HasExited) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("taskkill", "/PID " + cmd.Id + " /T /F") { CreateNoWindow = true, UseShellExecute = false }); } catch { }
+                var h = SignInFinished; if (h != null) h(true);
+                return;
+            }
+            Log.Warn("Claude sign-in not finished after 10 minutes");
+            var h2 = SignInFinished; if (h2 != null) h2(false);
+        }) { IsBackground = true };
+        t.Start();
     }
 
     public static string Rewrite(string text, string instruction, string model)
@@ -652,7 +676,15 @@ class AiSettingsForm : Form
 
     void TrySignIn(bool sso)
     {
-        try { Claude.OpenSignIn(sso); signInOpened = true; statusLabel.Text = "Finish signing in in the window that opened, then come back here."; }
+        try
+        {
+            Claude.OpenSignIn(sso); signInOpened = true;
+            statusLabel.Text = "Finish signing in in your browser. This updates by itself when you are done.";
+            statusLabel.ForeColor = Color.DimGray;
+            Action<bool> done = null;
+            done = ok => { Claude.SignInFinished -= done; try { BeginInvoke((Action)(() => { signInOpened = false; RefreshStatus(); })); } catch { } };
+            Claude.SignInFinished += done;
+        }
         catch (Exception ex) { statusLabel.Text = ex.Message; }
     }
 
@@ -2419,6 +2451,15 @@ class TrayApp : ApplicationContext
         menu.Items.Add("Exit", null, delegate { Quit(); });
 
         tray = new NotifyIcon { Icon = icon, Text = "Writing assistant (Ctrl+Alt+G / Ctrl+Alt+F)", ContextMenuStrip = menu, Visible = true };
+        Claude.SignInFinished += ok =>
+        {
+            try
+            {
+                form.BeginInvoke((Action)(() => tray.ShowBalloonTip(4000, ok ? "✓ Signed in to Claude" : "Sign-in not finished",
+                    ok ? "The AI buttons (Fix, Professional) work again." : "Open Settings → Sign in to try again.", ok ? ToolTipIcon.Info : ToolTipIcon.Warning)));
+            }
+            catch { }
+        };
         tray.DoubleClick += delegate { form.ShowAndFocus(); };
 
         hk = new HotkeyWindow();
@@ -2935,7 +2976,7 @@ class TrayApp : ApplicationContext
 // MCP server mode (`SlackSpellCheck.exe --mcp`): exposes the spell/grammar checker to Claude over stdio JSON-RPC.
 static class McpServer
 {
-    public const string Version = "1.2.12";
+    public const string Version = "1.2.13";
     static readonly JavaScriptSerializer Js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
     public static void Run()
