@@ -89,17 +89,29 @@ The log is at `%APPDATA%\SlackSpellCheck\app.log` and rolls over to `app.old.log
 No Visual Studio or NuGet needed, only the C# compiler that ships with Windows:
 
 ```powershell
+git clone https://github.com/jamsheerply/writing-assistant.git
+cd writing-assistant
 .\build.ps1
 ```
 
 This produces `WritingAssistant.exe` from `SlackSpellCheck.cs` (a single C# file targeting .NET Framework 4.8).
 
+## Customize it
+
+The whole app is one file, `SlackSpellCheck.cs`, so changes are easy to find:
+
+- **Which apps are checked:** the default app list and the "Zoho Desk only" browser rule (search for `ZohoDesk` and `OnZohoDesk`).
+- **Where the button sits:** `PlaceBadge`, plus `FindComposer` (Slack) and `ActionRow` (Claude desktop).
+- **AI prompts and models:** the `Claude.Rewrite` calls for **Fix** and **Professional**.
+- **Spell-check service:** swap the LanguageTool URL for your own server if you host one.
+
+Edit the file, run `.\build.ps1`, and run the new `WritingAssistant.exe`.
+
 ## Limitations
 
 - The free LanguageTool API allows about 20 checks a minute, so checks run at most every 3 seconds.
 - Live checking covers fields up to 6,000 characters.
-- Underlines are positioned for the main display's DPI. Mixed-DPI multi-monitor setups may be slightly off.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). You can download, install, modify, redistribute and even sell this software, including in your company, as long as you keep the copyright and license notice. It is provided as is, with no warranty.
